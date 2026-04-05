@@ -1,126 +1,172 @@
 ---
 name: youtube-downloader
-description: Download YouTube videos and audio using yt-dlp. Use this skill whenever the user wants to download, save, or extract media from YouTube URLs. Handles single videos, playlists, audio-only extraction, and resolution control. Also works with cookies-based authentication for restricted content.
+description: Download YouTube videos and audio using yt-dlp. Use this skill whenever the user wants to download, save, rip, extract, or grab videos or audio from YouTube. Triggers on phrases like "download YouTube video", "save this video", "extract audio from YouTube", "download playlist", "rip YouTube music", or when the user provides a YouTube URL (youtu.be, youtube.com/watch, youtube.com/playlist). Also handles age-restricted or member-only content via cookies.
 ---
 
 # YouTube Downloader
 
-A standardized workflow for downloading YouTube videos using yt-dlp.
+A robust, self-contained workflow for downloading YouTube media with yt-dlp.
 
-## Prerequisites
+## Step 1: Environment Check
 
-Before using this skill, verify the following tools are available:
+Run these checks **every time** before downloading. If any tool is missing, ask the user to install it before proceeding.
 
 ```bash
 yt-dlp --version
-ffmpeg -version | head -1
+ffmpeg -version 2>&1 | head -1 || ffmpeg -version 2>&1 | findstr "ffmpeg"
+node --version
 ```
 
-- **yt-dlp**: Must be installed and in PATH. Install via `winget install yt-dlp` (Windows) or `pip install yt-dlp` (cross-platform).
-- **ffmpeg**: Must be installed and in PATH. Required for merging separate video+audio streams and audio conversion. Install via `winget install Gyan.FFmpeg` (Windows) or system package manager.
+**Required tools:**
+| Tool | Purpose | Install |
+|------|---------|---------|
+| yt-dlp | Download engine | Windows: `winget install yt-dlp` / Cross-platform: `pip install yt-dlp` |
+| ffmpeg | Merge video+audio, convert formats | Windows: `winget install Gyan.FFmpeg` / Linux: `sudo apt install ffmpeg` / Mac: `brew install ffmpeg` |
+| Node.js | Solve YouTube JS challenges (prevents download failures) | https://nodejs.org |
 
-## Configuration
+## Step 2: Determine Output Directory
 
-### yt-dlp Config File
+Ask the user where to save files, or use a sensible default:
 
-For repeated use, create a config file to store default parameters:
+- If the user specified a path, use it
+- Otherwise, create and use `~/Downloads/YouTube/` (or the platform equivalent)
+
+```bash
+mkdir -p "<OUTPUT_DIR>"
+```
+
+**All download commands below include `-o` inline — do NOT rely on a config file being present.**
+
+## Step 3: Cookies Check (Important)
+
+Many YouTube videos (age-restricted, member-only, live streams) require browser cookies. Before downloading, check if cookies are available:
+
+1. If a yt-dlp config file exists (`%APPDATA%/yt-dlp/config` on Windows, `~/.config/yt-dlp/config` on Linux/Mac) and references a cookies file, use it
+2. If no config or cookies found, proceed without cookies (works for most public videos)
+3. If download fails with "Sign in to confirm" error, ask user to export cookies (see Troubleshooting)
+
+When cookies are needed, add this flag to any command:
+```bash
+--cookies "/path/to/cookies.txt"
+```
+
+## Step 4: Download
+
+Select the appropriate workflow based on what the user asked for.
+
+### A. Single Video — Best Quality (Default)
+
+```bash
+yt-dlp -f "bestvideo+bestaudio" --merge-output-format mp4 -o "<OUTPUT_DIR>/%(title)s.%(ext)s" "<URL>"
+```
+
+### B. Single Video — Max Resolution
+
+```bash
+yt-dlp -f "bestvideo[height<=?HEIGHT]+bestaudio" --merge-output-format mp4 -o "<OUTPUT_DIR>/%(title)s.%(ext)s" "<URL>"
+```
+
+Replace `HEIGHT` with: `360`, `480`, `720`, `1080`, `1440`, `2160`
+
+### C. Audio Only (MP3)
+
+```bash
+yt-dlp -x --audio-format mp3 --audio-quality 0 -o "<OUTPUT_DIR>/%(title)s.%(ext)s" "<URL>"
+```
+
+`--audio-quality 0` = best quality (320kbps for MP3).
+
+### D. Audio Only (Other formats)
+
+```bash
+yt-dlp -x --audio-format <FORMAT> -o "<OUTPUT_DIR>/%(title)s.%(ext)s" "<URL>"
+```
+
+Supported formats: `mp3`, `flac`, `wav`, `m4a`, `opus`, `vorbis`.
+
+### E. Playlist
+
+```bash
+yt-dlp -f "bestvideo+bestaudio" --merge-output-format mp4 -o "<OUTPUT_DIR>/%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s" "<PLAYLIST_URL>"
+```
+
+This creates a subfolder named after the playlist.
+
+### F. Playlist — Audio Only
+
+```bash
+yt-dlp -x --audio-format mp3 --audio-quality 0 -o "<OUTPUT_DIR>/%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s" "<PLAYLIST_URL>"
+```
+
+### Large File / Unstable Network
+
+For large files or unreliable connections, add these flags for resilience:
+
+```bash
+--retries 10 --fragment-retries 10 --continue --throttled-rate 100K
+```
+
+- `--continue`: Resume interrupted downloads
+- `--retries` / `--fragment-retries`: Retry on failures
+- `--throttled-rate`: Abort and retry if YouTube throttles the speed
+
+### Combine All Options Example
+
+```bash
+yt-dlp -f "bestvideo+bestaudio" --merge-output-format mp4 \
+  --retries 10 --fragment-retries 10 --continue --throttled-rate 100K \
+  -o "<OUTPUT_DIR>/%(title)s.%(ext)s" \
+  "<URL>"
+```
+
+## Step 5: Report Results
+
+After download completes, report to the user:
+
+```bash
+# Get file info
+ls -lh "<OUTPUT_DIR>/" 2>/dev/null || dir "<OUTPUT_DIR>\"
+```
+
+Report:
+1. **File location**: Full path to the saved file
+2. **File size**: In MiB or GiB
+3. **Duration**: If ffprobe is available, run `ffprobe -v quiet -show_entries format=duration -of csv=p=0 "<FILE>"` and convert to minutes
+
+## Troubleshooting
+
+### Cookie Export Guide
+
+If you see `ERROR: Sign in to confirm your age` or similar auth errors:
+
+1. Install a browser extension: "Get cookies.txt LOCALLY" (recommended, processes locally without sending data to servers)
+2. Open YouTube in that browser (make sure you're logged in)
+3. Export cookies for youtube.com and save as `cookies.txt`
+4. Add `--cookies "/path/to/cookies.txt"` to your download command
+
+### Common Errors
+
+| Error | Cause | Solution |
+|-------|-------|----------|
+| `Sign in to confirm` | Cookies missing or expired | Export fresh cookies from browser, use `--cookies` flag |
+| `Requested format not available` | Format string doesn't match available streams | Run `yt-dlp -F "<URL>"` to list formats, adjust `-f` selector |
+| `FFmpegPostProcessorError: Conversion failed` | VP9 codec merge issue | Force MP4 sources: `-f "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"` |
+| `Unable to download webpage` | Network or region issue | Try adding `--geo-bypass`; check VPN/proxy settings |
+| `n challenge solving failed` | Node.js not found | Install Node.js or add `--js-runtimes "node:/path/to/node"` |
+| `HTTP Error 429: Too Many Requests` | Rate limited | Wait a few minutes, add `--sleep-requests 1` to slow down |
+
+### yt-dlp Configuration File (Optional)
+
+For frequent use, create a config file to avoid repeating common flags:
 
 - **Windows**: `%APPDATA%/yt-dlp/config`
 - **Linux/macOS**: `~/.config/yt-dlp/config`
 
-Example config:
+Example:
 ```
 --cookies /path/to/cookies.txt
--o /path/to/output/%(title)s.%(ext)s
+-o ~/Downloads/YouTube/%(title)s.%(ext)s
+--merge-output-format mp4
 ```
 
-### Cookies Setup (for restricted/authenticated content)
-
-Export YouTube cookies from your browser using a browser extension (e.g., "Get cookies.txt LOCALLY") and save as `cookies.txt`. Point to it in the config file or use `--cookies` flag.
-
-## Download Workflows
-
-### 1. Single Video (Best Quality)
-
-Download the best quality video with audio merged:
-
-```bash
-yt-dlp "<URL>"
-```
-
-This automatically selects the best video+audio formats and merges them.
-
-### 2. Playlist
-
-Download an entire playlist into a named subfolder:
-
-```bash
-yt-dlp -o "/path/to/output/%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s" "<PLAYLIST_URL>"
-```
-
-### 3. Audio Only
-
-Extract audio and convert to MP3:
-
-```bash
-yt-dlp -x --audio-format mp3 "<URL>"
-```
-
-### 4. Limit Resolution
-
-Download at a specific max resolution (e.g., 720p):
-
-```bash
-yt-dlp -f "bestvideo[height<=?720]+bestaudio" "<URL>"
-```
-
-Common resolutions: `360`, `480`, `720`, `1080`, `1440`, `2160`.
-
-### 5. Specify Output Path
-
-Override the default output location:
-
-```bash
-yt-dlp -o "/custom/path/%(title)s.%(ext)s" "<URL>"
-```
-
-## Post-Download
-
-After each download, report to the user:
-1. **File location**: Full path to the saved file
-2. **File size**: In MiB or GiB
-3. **Format**: Container format and resolution if applicable
-
-Use `ls -lh` or `du -h` to get file size information.
-
-## Troubleshooting
-
-| Issue | Solution |
-|-------|----------|
-| `ERROR: Sign in to confirm` | Cookies expired. Re-export `cookies.txt` from browser. |
-| `Requested format is not available` | Use `yt-dlp -F "<URL>"` to list available formats, then select with `-f`. |
-| `FFmpegPostProcessorError` | Try `-f "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"` to force MP4. |
-| Download stalls at low speed | Add `--throttled-rate 100K` to abort and retry on throttled connections. |
-| JS challenge solving failed | Ensure Node.js is installed, or add `--js-runtimes node:/path/to/node` to config. |
-
-## Quick Reference
-
-```bash
-# Best quality video
-yt-dlp "<URL>"
-
-# Audio only (MP3)
-yt-dlp -x --audio-format mp3 "<URL>"
-
-# Max 720p
-yt-dlp -f "bestvideo[height<=?720]+bestaudio" "<URL>"
-
-# With custom output
-yt-dlp -o "/path/%(title)s.%(ext)s" "<URL>"
-
-# List available formats
-yt-dlp -F "<URL>"
-
-# Simulate (don't download)
-yt-dlp --simulate "<URL>"
-```
+When a config file exists, the commands in this skill still work — any flags you pass on the command line override config file values.
